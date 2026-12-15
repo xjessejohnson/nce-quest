@@ -1,1 +1,344 @@
-PLACEHOLDER_FULL_HTML_WILL_BE_REPLACED
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>NCE Quest - FFT Tactical</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #0a0a12; color: #eee; font-family: system-ui, monospace; touch-action: none; overflow: hidden; }
+#game-container { position: relative; width: 100vw; height: 100vh; display: flex; justify-content: center; align-items: center; }
+canvas { background: #12121f; max-width: 100%; max-height: 100%; touch-action: none; }
+#ui-top { position: absolute; top: 8px; left: 8px; background: rgba(0,20,0,0.85); padding: 8px 12px; border: 2px solid #4caf50; border-radius: 6px; font-size: 13px; max-width: 45vw; z-index: 10; }
+#ui-bottom { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; z-index: 10; flex-wrap: wrap; justify-content: center; }
+button { background: #1a3a1a; color: #c8e6c9; border: 2px solid #66bb6a; padding: 12px 16px; border-radius: 8px; font-size: 14px; font-weight: bold; cursor: pointer; min-width: 80px; }
+button:active { background: #2e7d32; }
+button:disabled { opacity: 0.4; }
+#abilities { position: absolute; bottom: 70px; right: 8px; background: rgba(0,30,0,0.9); padding: 10px; border: 2px solid #81c784; border-radius: 8px; display: none; z-index: 10; }
+#abilities button { display: block; width: 100%; margin: 4px 0; text-align: left; }
+#msg { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.8); padding: 16px 24px; border: 2px solid #ffd54f; border-radius: 8px; display: none; z-index: 20; text-align: center; }
+@media (max-width: 600px) {
+  #ui-top { font-size: 11px; max-width: 55vw; }
+  button { padding: 10px 12px; font-size: 12px; min-width: 70px; }
+}
+</style>
+</head>
+<body>
+<div id="game-container">
+  <canvas id="game" width="900" height="600"></canvas>
+</div>
+<div id="ui-top">
+  <div id="stats">Tap a unit</div>
+  <div>Turn: <span id="turnLabel">Player</span></div>
+</div>
+<div id="ui-bottom">
+  <button id="btnMove">Move</button>
+  <button id="btnAbility">Ability</button>
+  <button id="btnEnd">End Turn</button>
+</div>
+<div id="abilities">
+  <strong>Abilities</strong>
+  <button data-ab="fire">Fire (6 MP)</button>
+  <button data-ab="thunder">Thunder (6 MP)</button>
+  <button data-ab="thundara">Thundara (12 MP)</button>
+  <button data-ab="blizzard">Blizzard (6 MP)</button>
+  <button id="btnCloseAb">Close</button>
+</div>
+<div id="msg"></div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const container = document.getElementById('game-container');
+
+// Optimized assets (place in assets/ folder or enable Pages)
+const ASSETS = {
+  grass: 'assets/grass.png',
+  stone: 'assets/stone.png',
+  water: 'assets/water.png',
+  knight: 'assets/knight.png',
+  moogle: 'assets/moogle.png',
+  mage: 'assets/mage.png',
+  goblin: 'assets/goblin.png'
+};
+
+const imgs = {};
+let loaded = 0;
+const totalAssets = Object.keys(ASSETS).length;
+
+function loadAssets(cb) {
+  for (const [k, src] of Object.entries(ASSETS)) {
+    const img = new Image();
+    img.onload = () => { imgs[k] = img; if (++loaded === totalAssets) cb(); };
+    img.onerror = () => { console.warn('Missing', src); if (++loaded === totalAssets) cb(); };
+    img.src = src;
+  }
+}
+
+const TILE_W = 72, TILE_H = 36;
+const GRID = 8;
+let map = [], units = [], selected = null, mode = null, pendingAbility = null;
+let currentTurn = 'player';
+let scale = 1, offsetX = 0, offsetY = 0;
+
+function initMap() {
+  map = [];
+  for (let y = 0; y < GRID; y++) {
+    map[y] = [];
+    for (let x = 0; x < GRID; x++) {
+      let t = 'grass';
+      if (x < 2 || y < 1) t = 'water';
+      else if ((x * 3 + y) % 7 === 0) t = 'stone';
+      map[y][x] = { type: t, h: (x + y) % 3 === 0 ? 1 : 0 };
+    }
+  }
+}
+
+function initUnits() {
+  units = [
+    { name: 'Knight', team: 'player', x: 2, y: 2, hp: 54, maxHp: 54, mp: 24, maxMp: 30, jp: 6, lv: 6, sprite: 'knight', move: 4, range: 1 },
+    { name: 'Montblanc', team: 'player', x: 3, y: 3, hp: 32, maxHp: 50, mp: 48, maxMp: 54, jp: 8, lv: 6, sprite: 'moogle', move: 3, range: 3 },
+    { name: 'Mage', team: 'player', x: 4, y: 2, hp: 38, maxHp: 42, mp: 52, maxMp: 60, jp: 5, lv: 5, sprite: 'mage', move: 3, range: 4 },
+    { name: 'Goblin', team: 'enemy', x: 5, y: 5, hp: 28, maxHp: 30, mp: 0, maxMp: 0, jp: 0, lv: 4, sprite: 'goblin', move: 3, range: 1 },
+    { name: 'Goblin', team: 'enemy', x: 6, y: 4, hp: 26, maxHp: 30, mp: 0, maxMp: 0, jp: 0, lv: 4, sprite: 'goblin', move: 3, range: 1 }
+  ];
+}
+
+function iso(x, y, h = 0) {
+  return {
+    sx: (x - y) * (TILE_W / 2),
+    sy: (x + y) * (TILE_H / 2) - h * 18
+  };
+}
+
+function resizeCanvas() {
+  const w = Math.min(window.innerWidth, 900);
+  const h = Math.min(window.innerHeight, 600);
+  canvas.width = w;
+  canvas.height = h;
+  scale = Math.min(w / 900, h / 600, 1.2);
+  offsetX = (w - 900 * scale) / 2 + 450 * scale;
+  offsetY = 80 * scale;
+  draw();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  ctx.scale(scale, scale);
+
+  for (let y = 0; y < GRID; y++) {
+    for (let x = 0; x < GRID; x++) {
+      const tile = map[y][x];
+      const p = iso(x, y, tile.h);
+      const img = imgs[tile.type] || imgs.grass;
+      if (img) ctx.drawImage(img, p.sx - 60, p.sy - 30, 120, 60);
+
+      if (selected && mode === 'move' && canMoveTo(selected, x, y)) {
+        ctx.fillStyle = 'rgba(76,175,80,0.35)';
+        ctx.beginPath();
+        ctx.moveTo(p.sx, p.sy - 18);
+        ctx.lineTo(p.sx + 36, p.sy);
+        ctx.lineTo(p.sx, p.sy + 18);
+        ctx.lineTo(p.sx - 36, p.sy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
+
+  units.forEach(u => {
+    if (u.hp <= 0) return;
+    const p = iso(u.x, u.y, map[u.y][u.x].h);
+    const img = imgs[u.sprite];
+    if (img) ctx.drawImage(img, p.sx - 36, p.sy - 72, 72, 72);
+
+    const barW = 40;
+    ctx.fillStyle = '#b71c1c';
+    ctx.fillRect(p.sx - barW/2, p.sy - 80, barW, 5);
+    ctx.fillStyle = '#4caf50';
+    ctx.fillRect(p.sx - barW/2, p.sy - 80, barW * (u.hp / u.maxHp), 5);
+
+    if (u === selected) {
+      ctx.strokeStyle = '#ffeb3b';
+      ctx.lineWidth = 3 / scale;
+      ctx.strokeRect(p.sx - 38, p.sy - 74, 76, 76);
+    }
+  });
+
+  ctx.restore();
+  updateUI();
+}
+
+function canMoveTo(unit, tx, ty) {
+  if (tx < 0 || ty < 0 || tx >= GRID || ty >= GRID) return false;
+  if (map[ty][tx].type === 'water') return false;
+  const d = Math.abs(unit.x - tx) + Math.abs(unit.y - ty);
+  return d > 0 && d <= unit.move && !getUnit(tx, ty);
+}
+
+function getUnit(x, y) {
+  return units.find(u => u.x === x && u.y === y && u.hp > 0);
+}
+
+function screenToGrid(sx, sy) {
+  const lx = (sx - offsetX) / scale;
+  const ly = (sy - offsetY) / scale;
+  const x = Math.round((lx / (TILE_W / 2) + ly / (TILE_H / 2)) / 2);
+  const y = Math.round((ly / (TILE_H / 2) - lx / (TILE_W / 2)) / 2);
+  return { x, y };
+}
+
+function onPointer(e) {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX || e.touches[0].clientX) - rect.left;
+  const sy = (e.clientY || e.touches[0].clientY) - rect.top;
+  const { x, y } = screenToGrid(sx, sy);
+  if (x < 0 || y < 0 || x >= GRID || y >= GRID) return;
+
+  const unit = getUnit(x, y);
+  if (currentTurn !== 'player') return;
+
+  if (unit && unit.team === 'player') {
+    selected = unit;
+    mode = null;
+    document.getElementById('abilities').style.display = 'none';
+  } else if (selected && mode === 'move' && canMoveTo(selected, x, y)) {
+    selected.x = x;
+    selected.y = y;
+    mode = null;
+    selected = null;
+  } else if (selected && mode === 'ability' && unit && unit.team === 'enemy') {
+    castAbility(selected, unit, pendingAbility);
+  }
+  draw();
+}
+
+canvas.addEventListener('pointerdown', onPointer);
+canvas.addEventListener('touchstart', onPointer, { passive: false });
+
+function updateUI() {
+  const s = document.getElementById('stats');
+  if (selected) {
+    s.innerHTML = `<b>${selected.name}</b> Lv${selected.lv}<br>HP ${selected.hp}/${selected.maxHp} &nbsp; MP ${selected.mp}/${selected.maxMp}<br>JP ${selected.jp} &nbsp; Move ${selected.move}`;
+  } else {
+    s.textContent = currentTurn === 'player' ? 'Tap a unit' : 'Enemy turn...';
+  }
+  document.getElementById('turnLabel').textContent = currentTurn === 'player' ? 'Player' : 'Enemy';
+  document.getElementById('btnMove').disabled = !selected || currentTurn !== 'player';
+  document.getElementById('btnAbility').disabled = !selected || currentTurn !== 'player';
+}
+
+document.getElementById('btnMove').onclick = () => {
+  if (!selected) return;
+  mode = 'move';
+  document.getElementById('abilities').style.display = 'none';
+  draw();
+};
+
+document.getElementById('btnAbility').onclick = () => {
+  if (!selected) return;
+  mode = 'ability';
+  document.getElementById('abilities').style.display = 'block';
+};
+
+document.getElementById('btnCloseAb').onclick = () => {
+  document.getElementById('abilities').style.display = 'none';
+  mode = null;
+};
+
+document.querySelectorAll('#abilities button[data-ab]').forEach(btn => {
+  btn.onclick = () => {
+    pendingAbility = btn.dataset.ab;
+    const costs = { fire: 6, thunder: 6, thundara: 12, blizzard: 6 };
+    if (selected.mp < costs[pendingAbility]) {
+      showMsg('Not enough MP');
+      return;
+    }
+    mode = 'ability';
+    document.getElementById('abilities').style.display = 'none';
+    showMsg(`Tap an enemy for ${pendingAbility}`);
+  };
+});
+
+function castAbility(caster, target, name) {
+  const costs = { fire: 6, thunder: 6, thundara: 12, blizzard: 6 };
+  const base = { fire: 14, thunder: 16, thundara: 26, blizzard: 15 };
+  if (caster.mp < costs[name]) return;
+  caster.mp -= costs[name];
+  const dmg = base[name] + Math.floor(Math.random() * 6);
+  target.hp = Math.max(0, target.hp - dmg);
+  caster.jp += 2;
+  showMsg(`${name} hits ${target.name} for ${dmg}!`);
+  if (target.hp <= 0) showMsg(`${target.name} defeated!`);
+  mode = null;
+  pendingAbility = null;
+  selected = null;
+  checkEnd();
+  draw();
+}
+
+function checkEnd() {
+  const aliveE = units.some(u => u.team === 'enemy' && u.hp > 0);
+  const aliveP = units.some(u => u.team === 'player' && u.hp > 0);
+  if (!aliveE) showMsg('Victory!', true);
+  if (!aliveP) showMsg('Defeat...', true);
+}
+
+document.getElementById('btnEnd').onclick = () => {
+  if (currentTurn !== 'player') return;
+  currentTurn = 'enemy';
+  selected = null;
+  mode = null;
+  document.getElementById('abilities').style.display = 'none';
+  showMsg('Enemy turn');
+  setTimeout(enemyAI, 600);
+  draw();
+};
+
+function enemyAI() {
+  const enemies = units.filter(u => u.team === 'enemy' && u.hp > 0);
+  const players = units.filter(u => u.team === 'player' && u.hp > 0);
+  enemies.forEach(e => {
+    if (players.length === 0) return;
+    const target = players.reduce((a, b) => dist(e, a) < dist(e, b) ? a : b);
+    const d = dist(e, target);
+    if (d <= e.range) {
+      const dmg = 8 + Math.floor(Math.random() * 7);
+      target.hp = Math.max(0, target.hp - dmg);
+      showMsg(`${e.name} attacks for ${dmg}`);
+    } else {
+      const dx = Math.sign(target.x - e.x);
+      const dy = Math.sign(target.y - e.y);
+      let nx = e.x + (Math.abs(dx) >= Math.abs(dy) ? dx : 0);
+      let ny = e.y + (Math.abs(dy) > Math.abs(dx) ? dy : 0);
+      if (canMoveTo(e, nx, ny)) { e.x = nx; e.y = ny; }
+    }
+  });
+  currentTurn = 'player';
+  checkEnd();
+  draw();
+}
+
+function dist(a, b) { return Math.abs(a.x - b.x) + Math.abs(a.y - b.y); }
+
+function showMsg(text, persistent = false) {
+  const el = document.getElementById('msg');
+  el.textContent = text;
+  el.style.display = 'block';
+  if (!persistent) setTimeout(() => el.style.display = 'none', 1800);
+}
+
+function start() {
+  initMap();
+  initUnits();
+  resizeCanvas();
+  window.addEventListener('resize', resizeCanvas);
+  draw();
+}
+
+loadAssets(start);
+</script>
+</body>
+</html>
